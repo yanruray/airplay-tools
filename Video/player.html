@@ -1,0 +1,73 @@
+<!doctype html><meta charset="utf-8"><meta name="referrer" content="strict-origin-when-cross-origin">
+<style>html,body,video,iframe,#player{margin:0;width:100%;height:100%;border:0;background:black;overflow:hidden}</style>
+<div id="player"></div>
+<script>
+"use strict";
+const send=(event,data={})=>chrome.webview.postMessage({event,...data});
+let player, yt=false, started=false, stalled;
+const fail=(e)=>send("failed",{reason:String(e?.name || e?.data || player?.error?.code || e?.type || "failed")});
+function playing(){
+  clearTimeout(stalled);
+  if(!started) send("playing");
+  started=true;
+}
+function buffering(){
+  clearTimeout(stalled);
+  stalled=setTimeout(fail,15000);
+}
+function load(src,onload){
+  const tag=document.createElement("script");
+  tag.onload=onload; tag.onerror=fail; tag.src=src; document.head.append(tag);
+}
+function start({url,id,fraction}){
+  if(id){
+    yt=true;
+    window.onYouTubeIframeAPIReady=()=>{
+      player=new YT.Player("player",{videoId:id,playerVars:{origin:location.origin,playsinline:1},
+        events:{onReady:()=>player.playVideo(),onError:fail,onAutoplayBlocked:fail,
+          onStateChange:({data})=>{
+            if(data===1){
+              if(!started && fraction) player.seekTo(fraction*player.getDuration(),true);
+              playing();
+            }else if(data===0) send("ended");
+            else if(data===3) buffering();
+            else if(data===2) clearTimeout(stalled);
+          }}});
+    };
+    load("https://www.youtube.com/iframe_api",()=>{});
+  }else{
+    const v=player=document.createElement("video");
+    document.getElementById("player").replaceWith(v);
+    v.controls=true;v.playsInline=true;
+    v.onplaying=playing;v.onwaiting=buffering;v.onpause=()=>clearTimeout(stalled);
+    v.onerror=fail;v.onended=()=>send("ended");
+    v.onloadedmetadata=()=>{if(fraction && isFinite(v.duration)) v.currentTime=fraction*v.duration;};
+    v.oncanplay=()=>{if(!started)v.play().catch(fail);};
+    if(new URL(url).pathname.toLowerCase().endsWith(".m3u8") && !v.canPlayType("application/vnd.apple.mpegurl")){
+      load("https://cdn.jsdelivr.net/npm/hls.js@1.6.13/dist/hls.min.js",()=>{
+        if(!Hls.isSupported()) return fail();
+        const h=new Hls();
+        h.on(Hls.Events.ERROR,(_,e)=>{if(e.fatal)fail()});
+        h.loadSource(url); h.attachMedia(v);
+      });
+    }else v.src=url;
+  }
+}
+chrome.webview.addEventListener("message",({data})=>{
+  if(data.cmd==="start") return start(data);
+  if(!player)return;
+  if(data.cmd==="seek") yt?player.seekTo(data.value,true):player.currentTime=data.value;
+  if(data.cmd==="rate") {
+    if(data.value) yt?player.playVideo():player.play().catch(fail);
+    else yt?player.pauseVideo():player.pause();
+  }
+});
+setInterval(()=>{
+  if(!started)return;
+  const position=yt?player.getCurrentTime():player.currentTime;
+  const duration=yt?player.getDuration():player.duration;
+  const rate=yt?Number(player.getPlayerState()===1):Number(!player.paused);
+  send("status",{position:position||0,duration:isFinite(duration)?duration:0,rate});
+},500);
+send("ready");
+</script>
